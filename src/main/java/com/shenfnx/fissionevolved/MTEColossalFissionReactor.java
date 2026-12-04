@@ -15,7 +15,6 @@ import javax.annotation.Nullable;
 import net.minecraft.block.Block;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.StatCollector;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
@@ -373,10 +372,7 @@ public final class MTEColossalFissionReactor extends MTEFissionReactor {
             .addSubChannel(GTStructureChannels.EOH_STABILISATION)
             .addSubChannel(GTStructureChannels.EOH_DILATION)
             .addSubChannel(GTStructureChannels.BOROGLASS)
-            .toolTipFinisher(
-                EnumChatFormatting.GRAY,
-                41,
-                EnumChatFormatting.GOLD + tr("fissionevolved.mod_name") + EnumChatFormatting.RESET);
+            .toolTipFinisher(tr("fissionevolved.mod_name"));
     }
 
     @Override

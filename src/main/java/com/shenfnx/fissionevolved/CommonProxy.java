@@ -10,13 +10,15 @@ public class CommonProxy {
 
     public void preInit(FMLPreInitializationEvent event) {
         Config.synchronize(event.getSuggestedConfigurationFile());
-        SuperFuelRods.register();
         FissionStructureBlocks.register();
         FissionMachines.register();
         FissionEvolved.LOG.info("{} (version {})", Config.greeting, Tags.VERSION);
     }
 
     public void init(FMLInitializationEvent event) {
+        // GT5U binds its ItemList fuel rods during initialization. Resolve those entries only after that phase so
+        // dedicated servers do not read an unset ItemList entry during pre-initialization.
+        SuperFuelRods.register();
         SuperFuelRods.registerRecipes();
         FissionStructureBlocks.registerRecipes();
         FissionMachines.registerRecipes();

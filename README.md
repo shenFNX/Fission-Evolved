@@ -74,7 +74,7 @@
 | 项目 | 支持情况 |
 | --- | --- |
 | Minecraft | 1.7.10 |
-| GTNH | 以 2.9.0-beta-2 为基线，面向之后的测试版与 daily |
+| GTNH | 裂变进化 1.0.1 支持 **2.9.2 正式版**（GT5U 5.09.54.277） |
 | Java | Java 25 已验证；JAR 保留 Java 17/21/25 多版本内容 |
 | 必需模组 | GregTech 5 Unofficial / GTNH 运行环境 |
 | 可选联动 | NH Utilities、Twist Space Technology、GT Not Leisure |
@@ -91,7 +91,7 @@
 - **GTNL**：终极燃料配方可采用“激发的混合硅岩燃料棒”。
 - **无附属环境**：所有本模组内容仍可使用 GTNH 自带材料制作，不会因为缺少 TST、GTNL 或 NHU 而失去主线配方。
 
-反应堆只读取 GTNH 的核电倍率配置，不会修改整合包的全局核电数值。
+两台机器共用一个最终发电倍率。在 `config/fissionevolved.cfg` 的 `balance` 分类设置 `I:powerOutputMultiplier=1`，可填 1～10000 的整数。修改后重启游戏或服务端。联机使用服务端的倍率。此设置只调整本模组的最终 EU/t，燃烧时间和回收产物保持原值。
 
 ## 客户端效果
 
@@ -123,9 +123,11 @@
 ### Requirements
 
 - Minecraft 1.7.10 and a GTNH / GT5U runtime.
-- GTNH 2.9.0-beta-2 is the compatibility baseline; later test and daily builds are the forward target.
+- Fission Evolved 1.0.1 supports **GTNH 2.9.2** with GT5U 5.09.54.277.
 - Java 25 is tested. The JAR retains Java 17/21/25 multi-release content.
 - NH Utilities, TST, and GTNL are optional. GTNH-only fallback recipes keep the full progression usable without them.
+
+Both generators use `balance.powerOutputMultiplier` in `config/fissionevolved.cfg`. Set it to an integer from 1 to 10000 (default 1) and restart. In multiplayer, the server controls the multiplier. It scales final EU/t while preserving burn time and recovery outputs.
 
 Download a normal player JAR from [Releases](https://github.com/shenFNX/Fission-Evolved/releases), place it in the instance's `mods` folder, and remove older copies. Do not install `-dev`, `-sources`, or `-api` artifacts.
 

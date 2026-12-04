@@ -23,7 +23,6 @@ import net.minecraft.client.renderer.texture.IIconRegister;
 import net.minecraft.entity.player.EntityPlayer;
 import net.minecraft.item.ItemStack;
 import net.minecraft.nbt.NBTTagCompound;
-import net.minecraft.util.EnumChatFormatting;
 import net.minecraft.util.StatCollector;
 import net.minecraftforge.common.util.ForgeDirection;
 import net.minecraftforge.fluids.FluidStack;
@@ -498,7 +497,8 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         return activeRecipeOutput.multiply(BigInteger.valueOf(Math.max(0, mEfficiency)))
             .divide(BigInteger.valueOf(10_000L))
             .multiply(BigInteger.valueOf(Math.max(0, coolantPercent)))
-            .divide(BigInteger.valueOf(100L));
+            .divide(BigInteger.valueOf(100L))
+            .multiply(BigInteger.valueOf(Config.powerOutputMultiplier));
     }
 
     private boolean canStoreGeneratedEnergy(BigInteger generatedEU) {
@@ -847,10 +847,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
             .addSubChannel(GTStructureChannels.METAL_MACHINE_CASING)
             .addSubChannel(GTStructureChannels.HEATING_COIL)
             .addSubChannel(GTStructureChannels.BOROGLASS)
-            .toolTipFinisher(
-                EnumChatFormatting.GRAY,
-                41,
-                EnumChatFormatting.GOLD + tr("fissionevolved.mod_name") + EnumChatFormatting.RESET);
+            .toolTipFinisher(tr("fissionevolved.mod_name"));
     }
 
     protected static String tr(String key) {
