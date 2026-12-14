@@ -6,6 +6,10 @@
 
 **把核燃料一路烧到宇宙尽头。**
 
+<p align="center">
+  <img src="docs/images/fuel-rod-animations.gif" alt="燃料棒动态贴图预览 / Animated fuel rod texture preview" width="720">
+</p>
+
 裂变进化是面向 **GregTech: New Horizons** 的高功率核能附属。它从九种可实际使用的 GT 核燃料棒起步，提供一座简单直接的 7×7×7 大型发电设备，并在 UMV 阶段解锁真正以区块计量的 48×48×32 终局发电结构。
 
 这里没有复杂的堆芯模拟：放入燃料，决定结构和输出方式，然后拿走 EU。机器、倍率、耗时与回收产物都能直接在 NEI 和控制器提示中查到。
@@ -74,7 +78,7 @@
 | 项目 | 支持情况 |
 | --- | --- |
 | Minecraft | 1.7.10 |
-| GTNH | 裂变进化 1.0.1 支持 **2.9.2 正式版**（GT5U 5.09.54.277） |
+| GTNH | 裂变进化 1.0.2 支持 **2.9.2 正式版**（GT5U 5.09.54.277） |
 | Java | Java 25 已验证；JAR 保留 Java 17/21/25 多版本内容 |
 | 必需模组 | GregTech 5 Unofficial / GTNH 运行环境 |
 | 可选联动 | NH Utilities、Twist Space Technology、GT Not Leisure |
@@ -95,7 +99,7 @@
 
 ## 客户端效果
 
-工作中的控制器带有动态核心贴图、电弧粒子与循环声效。可在 `config/fissionevolved.cfg` 的 `client` 分类分别关闭，不影响服务器逻辑和发电数据。
+工作中的控制器带有动态核心贴图、电弧粒子与循环声效。九种自定义燃料棒也有循环动画，五种枯竭燃料棒使用与材质相配的静态贴图。可在 `config/fissionevolved.cfg` 的 `client` 分类关闭控制器特效，不影响服务器逻辑和发电数据。
 
 ## 社区项目说明
 
@@ -118,12 +122,13 @@
 - Ultimate cycles last one hour. With TST installed, a non-consumed Proof of Heroes in the controller extends a cycle to 24 hours.
 - Every custom depleted-rod centrifuge recipe has deterministic item and fluid outputs. There are no recovery chances.
 - Every custom fuel rod and depleted counterpart has unique colored flavor text.
+- All nine active custom fuel rods have animated textures, and five depleted rods have matching redesigned textures.
 - NEI documents fuels, output, duration, recovery, structures, and all scaling rules.
 
 ### Requirements
 
 - Minecraft 1.7.10 and a GTNH / GT5U runtime.
-- Fission Evolved 1.0.1 supports **GTNH 2.9.2** with GT5U 5.09.54.277.
+- Fission Evolved 1.0.2 supports **GTNH 2.9.2** with GT5U 5.09.54.277.
 - Java 25 is tested. The JAR retains Java 17/21/25 multi-release content.
 - NH Utilities, TST, and GTNL are optional. GTNH-only fallback recipes keep the full progression usable without them.
 

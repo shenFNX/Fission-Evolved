@@ -1,5 +1,19 @@
 # 更新日志 / Changelog
 
+## 1.0.2
+
+**继续支持 GTNH 2.9.2 正式版**（Minecraft 1.7.10，GT5U 5.09.54.277）。
+
+- 为九种自定义燃料棒加入循环动态贴图，重新绘制五种枯竭燃料棒贴图。
+- README 首页新增燃料棒动画预览。
+- 本次更新调整视觉资源，不改变配方、发电数值或服务器逻辑。
+
+**GTNH 2.9.2 remains supported** with Minecraft 1.7.10 and GT5U 5.09.54.277.
+
+- Added looping animated textures for all nine custom active fuel rods and redesigned textures for all five depleted rods.
+- Added an animated fuel rod preview to the README.
+- This release changes visual assets only. Recipes, power values, and server behavior are unchanged.
+
 ## 1.0.1
 
 **支持 GTNH 2.9.2 正式版**（Minecraft 1.7.10，GT5U 5.09.54.277）。
