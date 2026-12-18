@@ -23,8 +23,16 @@ import gregtech.common.gui.modularui.multiblock.base.MTEMultiBlockBaseGui;
 /** Player-facing status and wireless controls for the fission reactor. */
 public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReactor> {
 
+    private int displayedSeconds = -1;
+    private String displayedTime;
+
     public FissionReactorGui(MTEFissionReactor reactor) {
         super(reactor);
+    }
+
+    @Override
+    protected boolean shouldDisplayVoidExcess() {
+        return multiblock.supportsVoidProtection();
     }
 
     @Override
@@ -33,14 +41,16 @@ public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReac
         syncManager.syncValue(
             "fissionWirelessMode",
             new BooleanSyncValue(multiblock::getWirelessMode, multiblock::setWirelessEnabled).allowC2S());
-        syncManager.syncValue("fissionCoolant", new StringSyncValue(multiblock::getActiveCoolantKey));
-        syncManager.syncValue("fissionCoolantMultiplier", new IntSyncValue(multiblock::getCoolantMultiplierPercent));
+        if (multiblock.usesCoolantBoost()) {
+            syncManager.syncValue("fissionCoolant", new StringSyncValue(multiblock::getActiveCoolantKey));
+            syncManager
+                .syncValue("fissionCoolantMultiplier", new IntSyncValue(multiblock::getCoolantMultiplierPercent));
+        }
         syncManager.syncValue("fissionEnergyBuffer", new StringSyncValue(multiblock::getEnergyBufferText));
         syncManager.syncValue("fissionMaxParallel", new IntSyncValue(multiblock::getTrueParallel));
         syncManager.syncValue("fissionActiveParallel", new IntSyncValue(multiblock::getActiveFuelParallel));
         syncManager.syncValue("fissionGeneration", new StringSyncValue(multiblock::getCurrentGenerationText));
         syncManager.syncValue("fissionActiveFuel", new StringSyncValue(multiblock::getActiveFuelNameKey));
-        syncManager.syncValue("fissionRemainingTicks", new IntSyncValue(multiblock::getRemainingTicks));
         syncManager
             .syncValue("fissionEstimatedRunGeneration", new StringSyncValue(multiblock::getEstimatedRunGenerationText));
         syncManager.syncValue("fissionPauseReason", new StringSyncValue(multiblock::getPauseReasonKey));
@@ -50,14 +60,11 @@ public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReac
     @Override
     protected ListWidget<IWidget, ?> createTerminalTextWidget(PanelSyncManager syncManager, ModularPanel parent) {
         BooleanSyncValue wireless = syncManager.findSyncHandler("fissionWirelessMode", BooleanSyncValue.class);
-        StringSyncValue coolant = syncManager.findSyncHandler("fissionCoolant", StringSyncValue.class);
-        IntSyncValue coolantMultiplier = syncManager.findSyncHandler("fissionCoolantMultiplier", IntSyncValue.class);
         StringSyncValue energyBuffer = syncManager.findSyncHandler("fissionEnergyBuffer", StringSyncValue.class);
         IntSyncValue maxParallel = syncManager.findSyncHandler("fissionMaxParallel", IntSyncValue.class);
         IntSyncValue activeParallel = syncManager.findSyncHandler("fissionActiveParallel", IntSyncValue.class);
         StringSyncValue generation = syncManager.findSyncHandler("fissionGeneration", StringSyncValue.class);
         StringSyncValue activeFuel = syncManager.findSyncHandler("fissionActiveFuel", StringSyncValue.class);
-        IntSyncValue remainingTicks = syncManager.findSyncHandler("fissionRemainingTicks", IntSyncValue.class);
         StringSyncValue estimatedRunGeneration = syncManager
             .findSyncHandler("fissionEstimatedRunGeneration", StringSyncValue.class);
         StringSyncValue pauseReason = syncManager.findSyncHandler("fissionPauseReason", StringSyncValue.class);
@@ -68,24 +75,42 @@ public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReac
                 statusText(
                     IKey.dynamic(
                         () -> StatCollector.translateToLocalFormatted(
-                            "fissionevolved.reactor.gui.fuel",
-                            StatCollector.translateToLocal(activeFuel.getValue()))),
-                    0xFFAA55))
+                            "fissionevolved.reactor.gui.pause_reason",
+                            StatCollector.translateToLocal(pauseReason.getValue()))),
+                    0xFF6655)
+                        .setEnabledIf(w -> "fissionevolved.reactor.pause.buffer_full".equals(pauseReason.getValue())))
+            .child(
+                statusText(
+                    IKey.dynamic(
+                        () -> StatCollector
+                            .translateToLocalFormatted("fissionevolved.reactor.gui.generation", generation.getValue())),
+                    0x55FF55))
             .child(
                 statusText(
                     IKey.dynamic(
                         () -> StatCollector.translateToLocalFormatted(
                             "fissionevolved.reactor.gui.remaining",
-                            formatDuration(remainingTicks.getIntValue()))),
+                            formatDuration(multiblock.getRemainingTicks()))),
                     0xFFFF55))
             .child(
                 statusText(
                     IKey.dynamic(
                         () -> StatCollector.translateToLocalFormatted(
-                            "fissionevolved.reactor.gui.estimated_total",
-                            estimatedRunGeneration.getValue())),
-                    0xFF55FF));
+                            "fissionevolved.reactor.gui.parallel",
+                            activeParallel.getIntValue(),
+                            maxParallel.getIntValue())),
+                    0xFFAA00))
+            .child(
+                statusText(
+                    IKey.dynamic(
+                        () -> StatCollector.translateToLocalFormatted(
+                            "fissionevolved.reactor.gui.fuel",
+                            StatCollector.translateToLocal(activeFuel.getValue()))),
+                    0xFFAA55));
         if (multiblock.usesCoolantBoost()) {
+            StringSyncValue coolant = syncManager.findSyncHandler("fissionCoolant", StringSyncValue.class);
+            IntSyncValue coolantMultiplier = syncManager
+                .findSyncHandler("fissionCoolantMultiplier", IntSyncValue.class);
             status.child(
                 statusText(
                     IKey.dynamic(
@@ -106,20 +131,6 @@ public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReac
                 statusText(
                     IKey.dynamic(
                         () -> StatCollector.translateToLocalFormatted(
-                            "fissionevolved.reactor.gui.parallel",
-                            activeParallel.getIntValue(),
-                            maxParallel.getIntValue())),
-                    0xFFAA00))
-            .child(
-                statusText(
-                    IKey.dynamic(
-                        () -> StatCollector
-                            .translateToLocalFormatted("fissionevolved.reactor.gui.generation", generation.getValue())),
-                    0x55FF55))
-            .child(
-                statusText(
-                    IKey.dynamic(
-                        () -> StatCollector.translateToLocalFormatted(
                             "fissionevolved.reactor.gui.output_target",
                             StatCollector.translateToLocalFormatted(
                                 wireless.getBoolValue() ? "fissionevolved.reactor.output.wireless"
@@ -131,22 +142,27 @@ public final class FissionReactorGui extends MTEMultiBlockBaseGui<MTEFissionReac
                 statusText(
                     IKey.dynamic(
                         () -> StatCollector.translateToLocalFormatted(
-                            "fissionevolved.reactor.gui.pause_reason",
-                            StatCollector.translateToLocal(pauseReason.getValue()))),
-                    0xFFFFFF));
+                            "fissionevolved.reactor.gui.estimated_total",
+                            estimatedRunGeneration.getValue())),
+                    0xFF55FF));
     }
 
-    private static IWidget statusText(IKey key, int color) {
-        return new TextWidget<>(key).color(color);
+    private static TextWidget<?> statusText(IKey key, int color) {
+        return new TextWidget<>(key).color(color)
+            .fullWidth();
     }
 
-    private static String formatDuration(int ticks) {
-        int totalSeconds = Math.max(0, (ticks + 19) / 20);
+    // GT already synchronizes progress and duration. Only reformat when the displayed second changes.
+    private String formatDuration(int ticks) {
+        int totalSeconds = ticks <= 0 ? 0 : 1 + (ticks - 1) / 20;
+        if (displayedSeconds == totalSeconds) return displayedTime;
+        displayedSeconds = totalSeconds;
         int hours = totalSeconds / 3_600;
         int minutes = totalSeconds / 60 % 60;
         int seconds = totalSeconds % 60;
-        return hours > 0 ? String.format("%d:%02d:%02d", hours, minutes, seconds)
+        displayedTime = hours > 0 ? String.format("%d:%02d:%02d", hours, minutes, seconds)
             : String.format("%02d:%02d", minutes, seconds);
+        return displayedTime;
     }
 
     @Override

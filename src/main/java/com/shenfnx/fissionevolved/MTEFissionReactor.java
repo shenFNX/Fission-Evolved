@@ -44,6 +44,7 @@ import gregtech.api.enums.Materials;
 import gregtech.api.enums.ParticleFX;
 import gregtech.api.enums.SoundResource;
 import gregtech.api.enums.Textures;
+import gregtech.api.enums.VoidingMode;
 import gregtech.api.interfaces.IIconContainer;
 import gregtech.api.interfaces.ITexture;
 import gregtech.api.interfaces.metatileentity.IMetaTileEntity;
@@ -87,6 +88,13 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     private static final int UNSET_TIER = -1;
     private static final int DEFAULT_CASING_META = 0;
     private static final BigInteger SCIENTIFIC_DISPLAY_THRESHOLD = BigInteger.TEN.pow(12);
+    private static final BigInteger[] BUFFER_CAPACITIES = new BigInteger[8];
+
+    static {
+        for (int i = 0; i < BUFFER_CAPACITIES.length; i++) {
+            BUFFER_CAPACITIES[i] = BigInteger.TEN.pow(15 + i * 2);
+        }
+    }
 
     private static IStructureDefinition<MTEFissionReactor> structureDefinition;
     private static List<CasingOption> casingOptions;
@@ -108,6 +116,13 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     private String activeCoolantKey = "fissionevolved.reactor.coolant.none";
     private int coolantMultiplierPercent = 100;
     private int activeParallel;
+    private final RecoveryBuffer recovery = new RecoveryBuffer();
+    private long nextRecoveryTick;
+    private boolean bufferBlocked;
+    private BigInteger lastGeneratedEU = BigInteger.ZERO;
+    private final PowerCache power = new PowerCache();
+    private final DisplayValue displayedGeneration = new DisplayValue();
+    private final DisplayValue displayedBuffer = new DisplayValue();
 
     public MTEFissionReactor(int id, String name, String regionalName) {
         super(id, name, regionalName);
@@ -277,33 +292,31 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     @NotNull
     @Override
     public CheckRecipeResult checkProcessing() {
+        if (recovery.hasItems()) return CheckRecipeResultRegistry.ITEM_OUTPUT_FULL;
+        if (recovery.hasFluids()) return CheckRecipeResultRegistry.FLUID_OUTPUT_FULL;
         FissionReactorRecipes.FuelProfile selected = null;
         ArrayList<ItemStack> inputs = getStoredInputs();
+        int maxParallel = getTrueParallel();
+        int parallel = 0;
         for (ItemStack input : inputs) {
-            FissionReactorRecipes.FuelProfile candidate = FissionReactorRecipes.findProfile(input);
-            if (candidate != null && isFuelProfileAllowed(candidate)) {
+            if (selected == null) {
+                FissionReactorRecipes.FuelProfile candidate = FissionReactorRecipes.findProfile(input);
+                if (candidate == null || !candidate.matchesInput(input) || !isFuelProfileAllowed(candidate)) continue;
                 selected = candidate;
-                break;
+            } else if (!selected.matchesInput(input)) {
+                continue;
             }
+            parallel += Math.min(input.stackSize, maxParallel - parallel);
+            if (parallel == maxParallel) break;
         }
         if (selected == null) {
             return CheckRecipeResultRegistry.NO_FUEL_FOUND;
         }
 
-        int maxParallel = getTrueParallel();
-        int available = 0;
-        ItemStack template = selected.getFuel(1);
-        for (ItemStack input : inputs) {
-            if (input != null && GTUtility.areStacksEqual(template, input, true)) {
-                available += Math.min(Math.max(0, input.stackSize), maxParallel - available);
-                if (available >= maxParallel) {
-                    break;
-                }
-            }
-        }
-        int parallel = Math.min(available, maxParallel);
-        if (parallel <= 0) {
-            return CheckRecipeResultRegistry.NO_FUEL_FOUND;
+        if (protectsExcessItem() || protectsExcessFluid()) {
+            var space = selected.checkRecoverySpace(this);
+            if (space.isItemFull()) return CheckRecipeResultRegistry.ITEM_OUTPUT_FULL;
+            if (space.isFluidFull()) return CheckRecipeResultRegistry.FLUID_OUTPUT_FULL;
         }
 
         BigInteger totalOutput = calculateRecipeOutput(selected, parallel);
@@ -315,6 +328,8 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         }
 
         activeRecipeOutput = totalOutput;
+        bufferBlocked = false;
+        lastGeneratedEU = BigInteger.ZERO;
         activeFuelNameKey = getFuelNameKey(selected.getFuel(1));
         // GT's lifecycle and save format still expect primitive EU/t fields. A positive sentinel keeps generator
         // semantics intact; onRunningTick below never hands this value to GT's dynamo/explosion output path.
@@ -353,24 +368,19 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         return profile.rollFluidOutputs(parallel, getBaseMetaTileEntity());
     }
 
-    private boolean consumeFuelAtStart(FissionReactorRecipes.FuelProfile profile, List<ItemStack> inputs,
+    private static boolean consumeFuelAtStart(FissionReactorRecipes.FuelProfile profile, List<ItemStack> inputs,
         int parallel) {
+        // getStoredInputs() exposes GT's live stacks. A stocking bus commits the difference at endRecipeProcessing.
+        // Calling depleteInput for each stack would repeatedly rescan all preceding slots.
         int remaining = parallel;
-        ItemStack template = profile.getFuel(1);
         for (ItemStack input : inputs) {
-            if (remaining <= 0) {
-                return true;
-            }
-            if (input == null || !GTUtility.areStacksEqual(template, input, true)) {
-                continue;
-            }
+            if (!profile.matchesInput(input)) continue;
             int amount = Math.min(remaining, input.stackSize);
-            if (amount <= 0 || !depleteInput(profile.getFuel(amount))) {
-                return false;
-            }
+            input.stackSize -= amount;
             remaining -= amount;
+            if (remaining == 0) return true;
         }
-        return remaining <= 0;
+        return false;
     }
 
     public int getMaxFuelParallel() {
@@ -388,10 +398,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     }
 
     public String getCurrentGenerationText() {
-        if (mMaxProgresstime <= 0 || activeRecipeOutput.signum() <= 0) {
-            return "0";
-        }
-        return formatBigInteger(getCurrentGeneration(coolantMultiplierPercent));
+        return displayedGeneration.format(lastGeneratedEU);
     }
 
     public String getActiveFuelNameKey() {
@@ -426,8 +433,8 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         if (mMaxProgresstime <= 0 || activeRecipeOutput.signum() <= 0) {
             return "0";
         }
-        return formatBigInteger(
-            getCurrentGeneration(coolantMultiplierPercent).multiply(BigInteger.valueOf(mMaxProgresstime)));
+        BigInteger rate = getCurrentGeneration(coolantMultiplierPercent);
+        return power.estimate(rate, mMaxProgresstime);
     }
 
     public String getPauseReasonKey() {
@@ -437,8 +444,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         if (mMaxProgresstime <= 0 || activeRecipeOutput.signum() <= 0) {
             return "fissionevolved.reactor.pause.idle";
         }
-        BigInteger generated = getCurrentGeneration(coolantMultiplierPercent);
-        if (!canStoreGeneratedEnergy(generated)) {
+        if (bufferBlocked) {
             return "fissionevolved.reactor.pause.buffer_full";
         }
         return "fissionevolved.reactor.pause.none";
@@ -455,37 +461,38 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
 
     @Override
     public boolean onRunningTick(ItemStack stack) {
+        // Report the tick we actually processed. The next pre-tick may empty even a completely full buffer.
+        lastGeneratedEU = BigInteger.ZERO;
+        bufferBlocked = false;
         if (activeRecipeOutput.signum() <= 0) {
             // A legacy save can only reach here if it did not contain either the new BigInteger field or a valid
             // former long EU/t value. Pausing is safer than invoking GT's primitive generator output path.
             return false;
         }
 
-        if (!usesCoolantBoost()) {
-            BigInteger generated = getCurrentGeneration(100);
-            if (!canStoreGeneratedEnergy(generated)) {
-                return false;
-            }
-            activeCoolantKey = "fissionevolved.reactor.coolant.none";
-            coolantMultiplierPercent = 100;
-            energyBuffer = energyBuffer.add(generated);
-            return true;
-        }
-
-        boolean selectCoolant = mProgresstime % 20 == 0;
+        boolean selectCoolant = usesCoolantBoost() && mProgresstime % 20 == 0;
         CoolantOption nextCoolant = selectCoolant ? findBestCoolantForSecond() : null;
-        int nextCoolantMultiplier = selectCoolant ? nextCoolant == null ? 100 : nextCoolant.multiplierPercent
-            : coolantMultiplierPercent;
+        int nextCoolantMultiplier = coolantMultiplierPercent;
+        if (selectCoolant) nextCoolantMultiplier = nextCoolant == null ? 100 : nextCoolant.multiplierPercent;
 
         BigInteger generated = getCurrentGeneration(nextCoolantMultiplier);
-        if (!canStoreGeneratedEnergy(generated)) {
-            // A full controller buffer pauses this tick. Progress, fuel life, and recovery outputs are preserved.
+        BigInteger nextBuffer = energyBuffer.add(generated);
+        // Always admit one complete tick to an empty buffer, even for a generator larger than its nominal capacity.
+        if (energyBuffer.signum() > 0 && generated.signum() > 0
+            && nextBuffer.compareTo(getEnergyBufferCapacity()) > 0) {
+            bufferBlocked = true;
             return false;
         }
         if (selectCoolant) {
             activateCoolantForSecond(nextCoolant);
+            // A real drain can fail after simulation, e.g. if an ME source has become unavailable.
+            if (coolantMultiplierPercent != nextCoolantMultiplier) {
+                generated = getCurrentGeneration(coolantMultiplierPercent);
+                nextBuffer = energyBuffer.add(generated);
+            }
         }
-        energyBuffer = energyBuffer.add(generated);
+        energyBuffer = nextBuffer;
+        lastGeneratedEU = generated;
         return true;
     }
 
@@ -494,27 +501,16 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     }
 
     private BigInteger getCurrentGeneration(int coolantPercent) {
-        return activeRecipeOutput.multiply(BigInteger.valueOf(Math.max(0, mEfficiency)))
-            .divide(BigInteger.valueOf(10_000L))
-            .multiply(BigInteger.valueOf(Math.max(0, coolantPercent)))
-            .divide(BigInteger.valueOf(100L))
-            .multiply(BigInteger.valueOf(Config.powerOutputMultiplier));
-    }
-
-    private boolean canStoreGeneratedEnergy(BigInteger generatedEU) {
-        if (generatedEU == null || generatedEU.signum() <= 0) {
-            return true;
-        }
-        // Always admit at least one complete generation tick. Otherwise a valid ultra-long recipe whose per-tick
-        // output exceeds the nominal casing buffer would enter a permanent zero-buffer deadlock.
-        BigInteger effectiveCapacity = getEnergyBufferCapacity().max(generatedEU);
-        return energyBuffer.add(generatedEU)
-            .compareTo(effectiveCapacity) <= 0;
+        return power.calculate(
+            activeRecipeOutput,
+            mEfficiency,
+            usesCoolantBoost() ? coolantPercent : 100,
+            Config.powerOutputMultiplier);
     }
 
     private BigInteger getEnergyBufferCapacity() {
         int tier = Math.max(0, Math.min(7, casingTier));
-        return BigInteger.TEN.pow(15 + tier * 2);
+        return BUFFER_CAPACITIES[tier];
     }
 
     /** Drains stored power without invoking GT's overflow-explosion path. */
@@ -564,17 +560,64 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
             return;
         }
 
-        BigInteger tickThroughput = BigInteger.valueOf(voltage)
-            .multiply(BigInteger.valueOf(amperage));
-        long amount = energyBuffer.min(tickThroughput)
-            .min(BigInteger.valueOf(freeSpace))
-            .min(BigInteger.valueOf(Long.MAX_VALUE))
-            .longValue();
+        // Clamp before multiplying, even for exotic dynamos whose voltage × amperage exceeds Long.MAX_VALUE.
+        long limit = voltage > freeSpace / amperage ? freeSpace : voltage * amperage;
+        long amount = energyBuffer.bitLength() > 63 ? limit : Math.min(limit, energyBuffer.longValue());
         if (amount > 0 && hatch.getBaseMetaTileEntity()
             .increaseStoredEnergyUnits(amount, false)) {
             energyBuffer = energyBuffer.subtract(BigInteger.valueOf(amount));
             markDirty();
         }
+    }
+
+    @Override
+    public boolean supportsVoidProtection() {
+        return true;
+    }
+
+    @Override
+    public VoidingMode getDefaultVoidingMode() {
+        return VoidingMode.VOID_ALL;
+    }
+
+    @Override
+    public void setVoidingMode(VoidingMode mode) {
+        if (mode == getVoidingMode() || !supportsVoidProtection()) return;
+        super.setVoidingMode(mode);
+        IGregTechTileEntity base = getBaseMetaTileEntity();
+        if (base != null && base.isServerSide()) {
+            // Let the player cycle past intermediate modes before applying a new policy to waiting products.
+            if (!recovery.isEmpty()) nextRecoveryTick = base.getTimer() + 20;
+            markDirty();
+        }
+    }
+
+    @Override
+    public boolean addItemOutputs(@NotNull ItemStack[] outputs) {
+        if (outputs != mOutputItems || outputs.length == 0 || !protectsExcessItem()) {
+            return super.addItemOutputs(outputs);
+        }
+        recovery.acceptItems(outputs);
+        recovery.sendItems(getOutputBusses(), true);
+        return !recovery.hasItems();
+    }
+
+    @Override
+    protected boolean addFluidOutputs(@NotNull FluidStack[] outputs) {
+        if (outputs != mOutputFluids || outputs.length == 0 || !protectsExcessFluid()) {
+            return super.addFluidOutputs(outputs);
+        }
+        recovery.acceptFluids(outputs);
+        recovery.sendFluids(getOutputHatches(), true);
+        return !recovery.hasFluids();
+    }
+
+    private void retryRecovery() {
+        boolean changed = recovery.hasItems() && recovery.sendItems(getOutputBusses(), protectsExcessItem());
+        changed |= recovery.hasFluids() && recovery.sendFluids(getOutputHatches(), protectsExcessFluid());
+        if (!changed) return;
+        markDirty();
+        if (recovery.isEmpty()) scheduleRecipeCheckImmediate();
     }
 
     @Override
@@ -590,6 +633,8 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
 
     private void clearActiveRecipeState() {
         activeRecipeOutput = BigInteger.ZERO;
+        lastGeneratedEU = BigInteger.ZERO;
+        bufferBlocked = false;
         activeFuelNameKey = "fissionevolved.reactor.fuel.none";
         activeParallel = 0;
         activeCoolantKey = "fissionevolved.reactor.coolant.none";
@@ -600,6 +645,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
 
     @Nullable
     private CoolantOption findBestCoolantForSecond() {
+        if (mInputHatches.isEmpty()) return null;
         for (CoolantOption option : getCoolantOptions()) {
             if (depleteInput(option.fluid, true)) {
                 return option;
@@ -621,7 +667,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     private static List<CoolantOption> getCoolantOptions() {
         if (coolantOptions == null) {
             coolantOptions = new ArrayList<>();
-            addCoolant(Materials.Time.getMolten(20L), "Material.temporalfluid", 1_600);
+            addCoolant(Materials.Time.getMolten(20L), "fissionevolved.reactor.coolant.temporal", 1_600);
             if (TFFluids.fluidCryotheum != null) {
                 addCoolant(
                     new FluidStack(TFFluids.fluidCryotheum, 1_000),
@@ -652,16 +698,18 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
             if (mMachine && energyBuffer.signum() > 0) {
                 drainEnergyBuffer();
             }
+            if (mMachine && !recovery.isEmpty() && tick >= nextRecoveryTick) {
+                nextRecoveryTick = tick + 20;
+                retryRecovery();
+            }
         }
     }
 
     private void ensureWirelessOwner() {
-        if (ownerUuid == null && getBaseMetaTileEntity() != null) {
-            ownerUuid = getBaseMetaTileEntity().getOwnerUuid();
-        }
-        if (ownerUuid != null) {
-            strongCheckOrAddUser(ownerUuid);
-        }
+        if (ownerUuid != null || getBaseMetaTileEntity() == null) return;
+        ownerUuid = getBaseMetaTileEntity().getOwnerUuid();
+        // GT resolves the current team again on each transfer. Only its initial setup is needed here.
+        if (ownerUuid != null) strongCheckOrAddUser(ownerUuid);
     }
 
     @Override
@@ -702,7 +750,63 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     }
 
     public String getEnergyBufferText() {
-        return formatBigInteger(energyBuffer);
+        return displayedBuffer.format(energyBuffer);
+    }
+
+    /** Immutable BigIntegers let the tick loop and open panels reuse the same exact calculation. */
+    private static final class PowerCache {
+
+        private BigInteger recipe;
+        private int efficiency, coolant, multiplier;
+        private BigInteger rate;
+        private BigInteger estimatedRate;
+        private int duration;
+        private String estimate;
+
+        BigInteger calculate(BigInteger output, int efficiency, int coolant, int multiplier) {
+            if (output == recipe && this.efficiency == efficiency
+                && this.coolant == coolant
+                && this.multiplier == multiplier) return rate;
+            recipe = output;
+            this.efficiency = efficiency;
+            this.coolant = coolant;
+            this.multiplier = multiplier;
+            // Preserve the original two integer truncation points, including at non-standard efficiencies.
+            rate = output;
+            if (efficiency != 10_000) {
+                rate = rate.multiply(BigInteger.valueOf(Math.max(0, efficiency)))
+                    .divide(BigInteger.valueOf(10_000));
+            }
+            if (coolant != 100) {
+                rate = rate.multiply(BigInteger.valueOf(Math.max(0, coolant)))
+                    .divide(BigInteger.valueOf(100));
+            }
+            if (multiplier != 1) rate = rate.multiply(BigInteger.valueOf(multiplier));
+            return rate;
+        }
+
+        String estimate(BigInteger output, int ticks) {
+            if (estimatedRate != output || duration != ticks) {
+                estimatedRate = output;
+                duration = ticks;
+                estimate = formatBigInteger(output.multiply(BigInteger.valueOf(ticks)));
+            }
+            return estimate;
+        }
+    }
+
+    private static final class DisplayValue {
+
+        private BigInteger previous = BigInteger.ZERO;
+        private String text = "0";
+
+        String format(BigInteger value) {
+            if (!value.equals(previous)) {
+                previous = value;
+                text = formatBigInteger(value);
+            }
+            return text;
+        }
     }
 
     private static String formatBigInteger(BigInteger value) {
@@ -808,28 +912,14 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     protected MultiblockTooltipBuilder createTooltip() {
         return new MultiblockTooltipBuilder().addMachineType(tr("fissionevolved.reactor.type"))
             .addInfo(tr("fissionevolved.reactor.info.fuels"))
-            .addInfo(tr("fissionevolved.reactor.info.power_formula"))
-            .addInfo(tr("fissionevolved.reactor.info.duration"))
             .addInfo(tr("fissionevolved.reactor.info.parallel"))
             .addInfo(tr("fissionevolved.reactor.info.coils"))
-            .addSeparator()
             .addInfo(tr("fissionevolved.reactor.info.fuel_flow"))
             .addInfo(tr("fissionevolved.reactor.info.recovery"))
-            .addInfo(tr("fissionevolved.reactor.info.interruption"))
-            .addSeparator()
             .addInfo(tr("fissionevolved.reactor.info.coolant"))
-            .addInfo(tr("fissionevolved.reactor.info.coolant.water"))
-            .addInfo(tr("fissionevolved.reactor.info.coolant.distilled_water"))
-            .addInfo(tr("fissionevolved.reactor.info.coolant.ic2"))
-            .addInfo(tr("fissionevolved.reactor.info.coolant.super_coolant"))
-            .addInfo(tr("fissionevolved.reactor.info.coolant.cryotheum"))
-            .addInfo(
-                StatCollector.translateToLocalFormatted(
-                    "fissionevolved.reactor.info.coolant.temporal",
-                    tr("Material.temporalfluid")))
-            .addSeparator()
             .addInfo(tr("fissionevolved.reactor.info.wireless"))
             .addInfo(tr("fissionevolved.reactor.info.buffer"))
+            .addInfo(tr("fissionevolved.reactor.info.interruption"))
             .beginStructureBlock(7, 7, 7, false)
             .addController(tr("fissionevolved.reactor.structure.controller"))
             .addCasing("112", tr("fissionevolved.reactor.structure.casing"), true)
@@ -839,7 +929,7 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
             .addOutputBus("1+", tr("fissionevolved.reactor.structure.surface"), 1)
             .addInputHatch("0+", tr("fissionevolved.reactor.structure.surface"), 1)
             .addOutputHatch("0+", tr("fissionevolved.reactor.structure.surface"), 1)
-            .addDynamoHatch("1+", tr("fissionevolved.reactor.structure.surface"), 1)
+            .addDynamoHatch("1+", tr("fissionevolved.reactor.structure.wired"), 1)
             .addMaintenanceHatch("0+", tr("fissionevolved.reactor.structure.surface"), 1)
             .addStructureInfo(tr("fissionevolved.reactor.structure.unlimited_hatches"))
             .addStructureInfo(tr("fissionevolved.reactor.structure.same_tiers"))
@@ -860,6 +950,16 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
     }
 
     @Override
+    public boolean hasRunningText() {
+        return false;
+    }
+
+    @Override
+    public boolean shouldDisplayCheckRecipeResult() {
+        return mMaxProgresstime <= 0;
+    }
+
+    @Override
     public boolean getDefaultHasMaintenanceChecks() {
         return false;
     }
@@ -877,11 +977,19 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
         tag.setInteger("FissionActiveParallel", activeParallel);
         tag.setString("FissionActiveCoolant", activeCoolantKey);
         tag.setInteger("FissionCoolantMultiplier", coolantMultiplierPercent);
+        recovery.save(tag);
     }
 
     @Override
     public void loadNBTData(NBTTagCompound tag) {
         super.loadNBTData(tag);
+        nextRecoveryTick = 0;
+        if (recovery.loadLegacyOrCurrent(tag)) {
+            // The earlier test build saved GT's locked "void all" even when it held protected leftovers.
+            voidingMode = VoidingMode.VOID_NONE;
+        }
+        lastGeneratedEU = BigInteger.ZERO;
+        bufferBlocked = false;
         wirelessEnabled = tag.getBoolean("FissionWirelessEnabled");
         casingTier = tag.getInteger("FissionCasingTier");
         glassTier = tag.getInteger("FissionGlassTier");
@@ -907,6 +1015,8 @@ public class MTEFissionReactor extends MTEExtendedPowerMultiBlockBase<MTEFission
             ? Math.max(0, tag.getInteger("FissionCoolantMultiplier"))
             : 100;
         if (mMaxProgresstime > 0 && activeRecipeOutput.signum() > 0) {
+            mOutputFluids = FissionReactorRecipes
+                .restoreClippedRecovery(mOutputFluids, activeFuelNameKey, activeParallel);
             // Re-establish the harmless lifecycle sentinel even when loading a future/edited NBT with mEUt = 0.
             lEUt = 1L;
             mEUt = 1;

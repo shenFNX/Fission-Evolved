@@ -26,6 +26,7 @@ import cpw.mods.fml.common.gameevent.TickEvent;
 import cpw.mods.fml.common.registry.GameRegistry;
 import gregtech.api.enums.GTValues;
 import gregtech.api.enums.ItemList;
+import gregtech.api.interfaces.tileentity.IVoidable;
 import gregtech.api.items.ItemRadioactiveCellIC;
 import gregtech.api.recipe.RecipeMap;
 import gregtech.api.recipe.RecipeMapBackend;
@@ -34,6 +35,7 @@ import gregtech.api.recipe.RecipeMaps;
 import gregtech.api.util.GTRecipe;
 import gregtech.api.util.GTRecipeBuilder;
 import gregtech.api.util.GTUtility;
+import gregtech.api.util.VoidProtectionHelper;
 import ic2.core.init.MainConfig;
 import ic2.core.util.ConfigUtil;
 
@@ -427,10 +429,8 @@ public final class FissionReactorRecipes {
         BigInteger baseOutput = getRecipeBaseOutput(recipe);
         return Arrays.asList(
             StatCollector.translateToLocalFormatted("fissionevolved.nei.base_output", formatNumber(baseOutput)),
-            StatCollector.translateToLocalFormatted(
-                "fissionevolved.nei.nuclear_multiplier",
-                formatNumber(getNuclearMultiplier())),
             StatCollector.translateToLocal("fissionevolved.nei.coil_rule"),
+            StatCollector.translateToLocal("fissionevolved.nei.coolant_rule"),
             StatCollector.translateToLocal("fissionevolved.nei.consume_rule"));
     }
 
@@ -440,18 +440,42 @@ public final class FissionReactorRecipes {
         private final BigInteger baseOutput;
         private final int durationTicks;
         private final Recovery recovery;
+        private final ItemStack[] itemProbes;
+        private final FluidStack[] fluidProbes;
 
         private FuelProfile(ItemStack fuel, BigInteger baseOutput, int durationTicks, Recovery recovery) {
             this.fuel = fuel;
             this.baseOutput = baseOutput;
             this.durationTicks = durationTicks;
             this.recovery = recovery;
+            // Probe one unit of each possible product without rolling any chances or requiring an entire
+            // batch to fit. The controller can deliver the remainder to small outputs over multiple ticks.
+            itemProbes = recovery.items.stream()
+                .filter(output -> output.chance > 0)
+                .map(output -> GTUtility.copyAmount(1, output.stack))
+                .toArray(ItemStack[]::new);
+            fluidProbes = recovery.fluids.stream()
+                .filter(output -> output.chance > 0)
+                .map(output -> GTUtility.copyAmount(1, output.stack))
+                .toArray(FluidStack[]::new);
+        }
+
+        VoidProtectionHelper checkRecoverySpace(IVoidable machine) {
+            return new VoidProtectionHelper().setMachine(machine)
+                .setItemOutputs(itemProbes)
+                .setFluidOutputs(fluidProbes)
+                .build();
         }
 
         public ItemStack getFuel(int amount) {
             ItemStack stack = fuel.copy();
             stack.stackSize = amount;
             return stack;
+        }
+
+        /** Match the exact stack GT accepts for consumption, including damage and any NBT. */
+        boolean matchesInput(ItemStack stack) {
+            return stack != null && stack.stackSize > 0 && GTUtility.areStacksEqual(fuel, stack);
         }
 
         public int getDurationTicks() {
@@ -515,18 +539,21 @@ public final class FissionReactorRecipes {
         }
 
         private static void mergeFluidOutput(List<FluidStack> outputs, FluidStack template, long amount) {
-            if (amount <= 0) {
-                return;
-            }
+            if (amount <= 0) return;
+            // Forge stores a signed int per stack. GT saves the entire array and totals matching stacks as longs.
             for (FluidStack existing : outputs) {
-                if (existing.isFluidEqual(template)) {
-                    existing.amount = safeAdd(existing.amount, amount);
-                    return;
-                }
+                if (existing.amount == Integer.MAX_VALUE || !existing.isFluidEqual(template)) continue;
+                int added = (int) Math.min(amount, Integer.MAX_VALUE - existing.amount);
+                existing.amount += added;
+                amount -= added;
+                if (amount == 0) return;
             }
-            FluidStack copy = template.copy();
-            copy.amount = safeAmount(amount);
-            outputs.add(copy);
+            while (amount > 0) {
+                FluidStack part = template.copy();
+                part.amount = (int) Math.min(amount, Integer.MAX_VALUE);
+                outputs.add(part);
+                amount -= part.amount;
+            }
         }
 
         private static int safeAdd(int current, long amount) {
@@ -536,6 +563,27 @@ public final class FissionReactorRecipes {
         private static int safeAmount(long amount) {
             return (int) Math.min(Integer.MAX_VALUE, Math.max(0L, amount));
         }
+    }
+
+    /** Restore only unambiguous, still running, guaranteed custom-rod outputs saved at the old int ceiling. */
+    static FluidStack[] restoreClippedRecovery(FluidStack[] saved, String fuelKey, int parallel) {
+        if (saved == null || saved.length != 1
+            || saved[0] == null
+            || saved[0].amount != Integer.MAX_VALUE
+            || parallel < 2
+            || parallel > 8192) return saved;
+        for (FuelProfile profile : PROFILES.values()) {
+            if (!(profile.fuel.getItem() instanceof SuperFuelRodItem rod) || !rod.getDisplayNameKey()
+                .equals(fuelKey) || profile.recovery.fluids.size() != 1) continue;
+            FluidRecovery output = profile.recovery.fluids.get(0);
+            if (output.chance != CHANCE_SCALE || output.attempts != 1 || !output.stack.isFluidEqual(saved[0])) break;
+            long amount = (long) output.stack.amount * parallel;
+            if (amount <= Integer.MAX_VALUE) break;
+            List<FluidStack> restored = new ArrayList<>();
+            FuelProfile.mergeFluidOutput(restored, output.stack, amount);
+            return restored.toArray(new FluidStack[0]);
+        }
+        return saved;
     }
 
     private static final class OptionalFuelData {

@@ -19,6 +19,7 @@ public class CommonProxy {
         // GT5U binds its ItemList fuel rods during initialization. Resolve those entries only after that phase so
         // dedicated servers do not read an unset ItemList entry during pre-initialization.
         SuperFuelRods.register();
+        RadioHatchFuel.register();
         SuperFuelRods.registerRecipes();
         FissionStructureBlocks.registerRecipes();
         FissionMachines.registerRecipes();

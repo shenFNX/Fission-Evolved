@@ -61,6 +61,12 @@ public final class SuperFuelRodItem extends ItemRadioactiveCellIC {
     public void addInformation(ItemStack stack, EntityPlayer player, List<String> tooltip, boolean advanced) {
         super.addInformation(stack, player, tooltip, advanced);
         tooltip.add(StatCollector.translateToLocalFormatted("fissionevolved.tooltip.output", sEnergy));
+        RadioHatchFuel source = RadioHatchFuel.find(stack);
+        if (source != null) {
+            tooltip.add(
+                StatCollector
+                    .translateToLocalFormatted("fissionevolved.tooltip.radio_hatch", source.sievert(), source.hours()));
+        }
         tooltip.add("");
         addTranslatedLore(tooltip, loreKeyBase + ".1");
         addTranslatedLore(tooltip, loreKeyBase + ".2");

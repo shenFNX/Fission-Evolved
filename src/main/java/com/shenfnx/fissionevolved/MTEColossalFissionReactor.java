@@ -249,6 +249,11 @@ public final class MTEColossalFissionReactor extends MTEFissionReactor {
     }
 
     @Override
+    public boolean supportsVoidProtection() {
+        return false;
+    }
+
+    @Override
     public boolean usesCoolantBoost() {
         return false;
     }
